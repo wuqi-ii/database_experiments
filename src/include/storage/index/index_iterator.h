@@ -13,6 +13,9 @@
  * For range scan of b+ tree
  */
 #pragma once
+
+#include <memory>
+
 #include "storage/page/b_plus_tree_leaf_page.h"
 
 namespace bustub {
@@ -22,9 +25,9 @@ namespace bustub {
 INDEX_TEMPLATE_ARGUMENTS
 class IndexIterator {
  public:
-  // you may define your own constructor based on your member variables
-  IndexIterator();
-  ~IndexIterator();  // NOLINT
+  IndexIterator() = default;
+  // Takes ownership of the caller's pin on leaf_page.
+  IndexIterator(BufferPoolManager *buffer_pool_manager, Page *leaf_page, int index);
 
   auto IsEnd() -> bool;
 
@@ -32,12 +35,21 @@ class IndexIterator {
 
   auto operator++() -> IndexIterator &;
 
-  auto operator==(const IndexIterator &itr) const -> bool { throw std::runtime_error("unimplemented"); }
+  auto operator==(const IndexIterator &itr) const -> bool;
 
-  auto operator!=(const IndexIterator &itr) const -> bool { throw std::runtime_error("unimplemented"); }
+  auto operator!=(const IndexIterator &itr) const -> bool { return !(*this == itr); }
 
  private:
-  // add your own private member variables here
+  using LeafPage = BPlusTreeLeafPage<KeyType, ValueType, KeyComparator>;
+
+  void AdoptPage(Page *page);
+  void SkipExhaustedLeaves();
+  auto Leaf() const -> const LeafPage * { return reinterpret_cast<const LeafPage *>(page_->GetData()); }
+
+  BufferPoolManager *buffer_pool_manager_{nullptr};
+  // Copies share one buffer-pool pin but advance their own index.
+  std::shared_ptr<Page> page_;
+  int index_{0};
 };
 
 }  // namespace bustub

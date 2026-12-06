@@ -1,4 +1,8 @@
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 
 #include "common/exception.h"
 #include "common/logger.h"
@@ -7,6 +11,89 @@
 #include "storage/page/header_page.h"
 
 namespace bustub {
+namespace {
+
+// A deletion may take multiple exits while visiting siblings. Each guard owns
+// exactly one pin, including a pin transferred from FindLeafPage.
+class DeletePagePin {
+ public:
+  DeletePagePin(BufferPoolManager *bpm, Page *page) : bpm_(bpm), page_(page) {
+    if (page_ == nullptr) {
+      throw Exception(ExceptionType::OUT_OF_MEMORY, "failed to fetch B+ tree page for deletion");
+    }
+  }
+  DeletePagePin(BufferPoolManager *bpm, page_id_t id) : DeletePagePin(bpm, bpm->FetchPage(id)) {}
+  DeletePagePin(const DeletePagePin &) = delete;
+  auto operator=(const DeletePagePin &) -> DeletePagePin & = delete;
+  ~DeletePagePin() { Drop(); }
+
+  template <class T>
+  auto As() const -> T * {
+    return reinterpret_cast<T *>(page_->GetData());
+  }
+  auto Frame() const -> Page * { return page_; }
+  void MarkDirty() { dirty_ = true; }
+  void Drop() {
+    if (page_ != nullptr) {
+      bpm_->UnpinPage(page_->GetPageId(), dirty_);
+      page_ = nullptr;
+    }
+  }
+
+ private:
+  BufferPoolManager *bpm_;
+  Page *page_;
+  bool dirty_{false};
+};
+
+}  // namespace
+
+// Only underflow repairs can touch more than one page. Save their original
+// contents until the entire repair succeeds. Children that are only reparented
+// need one old page id instead of a full image.
+INDEX_TEMPLATE_ARGUMENTS
+struct BPLUSTREE_TYPE::DeleteContext {
+  void Remember(Page *page) {
+    auto [it, fresh] = images.try_emplace(page->GetPageId());
+    if (fresh) {
+      std::memcpy(it->second.data(), page->GetData(), BUSTUB_PAGE_SIZE);
+    }
+  }
+
+  void RememberParent(BPlusTreePage *child) {
+    if (images.count(child->GetPageId()) == 0) {
+      parents.try_emplace(child->GetPageId(), child->GetParentPageId());
+    }
+  }
+
+  void Retire(BPlusTreePage *node) {
+    retired.push_back(node->GetPageId());
+    if (node->IsLeafPage()) {
+      // An iterator may own another pin. Its final release retries DeletePage.
+      node->SetPageId(INVALID_PAGE_ID);
+    }
+  }
+
+  void Restore(BufferPoolManager *bpm) const {
+    for (const auto &entry : images) {
+      DeletePagePin pin(bpm, entry.first);
+      std::memcpy(pin.Frame()->GetData(), entry.second.data(), BUSTUB_PAGE_SIZE);
+      pin.MarkDirty();
+    }
+    // A child can later become a fully edited node; its saved parent predates
+    // that full image and must be restored last.
+    for (const auto &[child, parent] : parents) {
+      DeletePagePin pin(bpm, child);
+      pin.As<BPlusTreePage>()->SetParentPageId(parent);
+      pin.MarkDirty();
+    }
+  }
+
+  std::unordered_map<page_id_t, std::array<char, BUSTUB_PAGE_SIZE>> images;
+  std::unordered_map<page_id_t, page_id_t> parents;
+  std::vector<page_id_t> retired;
+};
+
 INDEX_TEMPLATE_ARGUMENTS
 BPLUSTREE_TYPE::BPlusTree(std::string name, BufferPoolManager *buffer_pool_manager, const KeyComparator &comparator,
                           int leaf_max_size, int internal_max_size)
@@ -103,7 +190,174 @@ auto BPLUSTREE_TYPE::Insert(const KeyType &key, const ValueType &value, Transact
  * necessary.
  */
 INDEX_TEMPLATE_ARGUMENTS
-void BPLUSTREE_TYPE::Remove(const KeyType &key, Transaction *transaction) {}
+void BPLUSTREE_TYPE::Remove(const KeyType &key, Transaction *transaction) {
+  Page *page = FindLeafPage(key, Operation::REMOVE, transaction);
+  if (page == nullptr) {
+    return;
+  }
+  DeletePagePin pin(buffer_pool_manager_, page);
+  auto *leaf = pin.As<LeafPage>();
+  if (leaf->GetSize() > (leaf->IsRootPage() ? 1 : leaf->GetMinSize())) {
+    if (leaf->RemoveAndDeleteRecord(key, comparator_)) {
+      pin.MarkDirty();
+    }
+    return;
+  }
+  DeleteContext context;
+  context.Remember(page);
+  if (!leaf->RemoveAndDeleteRecord(key, comparator_)) {
+    return;
+  }
+  pin.MarkDirty();
+  const page_id_t old_root_id = root_page_id_;
+  try {
+    RebalanceAfterDelete(leaf, transaction, context);
+  } catch (...) {
+    pin.Drop();
+    context.Restore(buffer_pool_manager_);
+    root_page_id_ = old_root_id;
+    throw;
+  }
+  pin.Drop();
+  for (page_id_t id : context.retired) {
+    buffer_pool_manager_->DeletePage(id);
+  }
+}
+
+INDEX_TEMPLATE_ARGUMENTS
+void BPLUSTREE_TYPE::RebalanceAfterDelete(BPlusTreePage *node, Transaction *transaction, DeleteContext &context) {
+  // A unary non-root internal page is legal at capacities two and three. If
+  // its child needs a sibling, repair that parent first, then retry the child.
+  struct Repair {
+    page_id_t id;
+    bool needs_second_child;
+  };
+  std::vector<Repair> work{{node->GetPageId(), false}};
+  while (!work.empty()) {
+    auto repair = work.back();
+    work.pop_back();
+    if (std::find(context.retired.begin(), context.retired.end(), repair.id) != context.retired.end()) {
+      continue;
+    }
+    DeletePagePin current_pin(buffer_pool_manager_, repair.id);
+    auto *current = current_pin.As<BPlusTreePage>();
+    if (current->IsRootPage()) {
+      AdjustRoot(current, transaction, context);
+      if (!IsEmpty() && root_page_id_ != repair.id) {
+        work.push_back({root_page_id_, false});
+      }
+      continue;
+    }
+    int minimum = repair.needs_second_child ? 2 : current->GetMinSize();
+    if (current->GetSize() >= minimum) {
+      continue;
+    }
+
+    const page_id_t parent_id = current->GetParentPageId();
+    DeletePagePin parent_pin(buffer_pool_manager_, parent_id);
+    auto *parent = parent_pin.As<InternalPage>();
+    if (parent->GetSize() == 1) {
+      work.push_back(repair);
+      work.push_back({parent_id, true});
+      continue;
+    }
+
+    int index = parent->ValueIndex(repair.id);
+    std::vector<page_id_t> moved_children;
+    page_id_t recipient_id = repair.id;
+    bool borrowed = false;
+    for (int adjacent : {index - 1, index + 1}) {
+      if (adjacent < 0 || adjacent >= parent->GetSize()) {
+        continue;
+      }
+      DeletePagePin sibling_pin(buffer_pool_manager_, parent->ValueAt(adjacent));
+      auto *sibling = sibling_pin.As<BPlusTreePage>();
+      if (sibling->GetSize() <= sibling->GetMinSize()) {
+        continue;
+      }
+      context.Remember(current_pin.Frame());
+      context.Remember(sibling_pin.Frame());
+      context.Remember(parent_pin.Frame());
+      bool from_left = adjacent < index;
+      int boundary = from_left ? index : adjacent;
+      if (current->IsLeafPage()) {
+        auto *donor = sibling_pin.As<LeafPage>();
+        auto *recipient = current_pin.As<LeafPage>();
+        if (from_left) {
+          donor->MoveLastToFrontOf(recipient);
+          parent->SetKeyAt(boundary, recipient->KeyAt(0));
+        } else {
+          donor->MoveFirstToEndOf(recipient);
+          parent->SetKeyAt(boundary, donor->KeyAt(0));
+        }
+      } else {
+        auto *donor = sibling_pin.As<InternalPage>();
+        auto *recipient = current_pin.As<InternalPage>();
+        moved_children.push_back(donor->ValueAt(from_left ? donor->GetSize() - 1 : 0));
+        const auto separator = parent->KeyAt(boundary);
+        auto new_separator =
+            from_left ? donor->MoveLastToFrontOf(recipient, separator) : donor->MoveFirstToEndOf(recipient, separator);
+        parent->SetKeyAt(boundary, new_separator);
+      }
+      sibling_pin.MarkDirty();
+      borrowed = true;
+      break;
+    }
+    if (!borrowed) {
+      // Always append the right page to the left page to preserve the leaf chain.
+      int right_index = index == 0 ? 1 : index;
+      int adjacent = index == 0 ? 1 : index - 1;
+      DeletePagePin sibling_pin(buffer_pool_manager_, parent->ValueAt(adjacent));
+      auto &left = index == 0 ? current_pin : sibling_pin;
+      auto &right = index == 0 ? sibling_pin : current_pin;
+      context.Remember(current_pin.Frame());
+      context.Remember(sibling_pin.Frame());
+      context.Remember(parent_pin.Frame());
+      recipient_id = left.As<BPlusTreePage>()->GetPageId();
+      if (current->IsLeafPage()) {
+        right.As<LeafPage>()->MoveAllTo(left.As<LeafPage>());
+      } else {
+        auto *donor = right.As<InternalPage>();
+        for (int i = 0; i < donor->GetSize(); ++i) {
+          moved_children.push_back(donor->ValueAt(i));
+        }
+        donor->MoveAllTo(left.As<InternalPage>(), parent->KeyAt(right_index));
+      }
+      parent->Remove(right_index);
+      sibling_pin.MarkDirty();
+      context.Retire(right.As<BPlusTreePage>());
+      work.push_back({parent_id, false});
+    }
+    current_pin.MarkDirty();
+    parent_pin.MarkDirty();
+    current_pin.Drop();
+    parent_pin.Drop();
+    for (page_id_t child : moved_children) {
+      DeletePagePin child_pin(buffer_pool_manager_, child);
+      context.RememberParent(child_pin.As<BPlusTreePage>());
+      SetChildParent(child, recipient_id, transaction);
+    }
+  }
+}
+
+INDEX_TEMPLATE_ARGUMENTS
+void BPLUSTREE_TYPE::AdjustRoot(BPlusTreePage *root, Transaction *transaction, DeleteContext &context) {
+  if (root->GetSize() >= (root->IsLeafPage() ? 1 : 2)) {
+    return;
+  }
+  // Pin the header before modifying either root. SetRootPageId will reuse it.
+  DeletePagePin header_pin(buffer_pool_manager_, HEADER_PAGE_ID);
+  context.Remember(header_pin.Frame());
+  page_id_t new_root_id = INVALID_PAGE_ID;
+  if (!root->IsLeafPage() && root->GetSize() == 1) {
+    new_root_id = static_cast<InternalPage *>(root)->ValueAt(0);
+    DeletePagePin child_pin(buffer_pool_manager_, new_root_id);
+    context.RememberParent(child_pin.As<BPlusTreePage>());
+    SetChildParent(new_root_id, INVALID_PAGE_ID, transaction);
+  }
+  SetRootPageId(new_root_id);
+  context.Retire(root);
+}
 
 /*****************************************************************************
  * INDEX ITERATOR
@@ -114,7 +368,10 @@ void BPLUSTREE_TYPE::Remove(const KeyType &key, Transaction *transaction) {}
  * @return : index iterator
  */
 INDEX_TEMPLATE_ARGUMENTS
-auto BPLUSTREE_TYPE::Begin() -> INDEXITERATOR_TYPE { return INDEXITERATOR_TYPE(); }
+auto BPLUSTREE_TYPE::Begin() -> INDEXITERATOR_TYPE {
+  Page *page = FindLeafPage(KeyType{}, Operation::SEARCH, nullptr, true);
+  return INDEXITERATOR_TYPE(buffer_pool_manager_, page, 0);
+}
 
 /*
  * Input parameter is low key, find the leaf page that contains the input key
@@ -122,7 +379,21 @@ auto BPLUSTREE_TYPE::Begin() -> INDEXITERATOR_TYPE { return INDEXITERATOR_TYPE()
  * @return : index iterator
  */
 INDEX_TEMPLATE_ARGUMENTS
-auto BPLUSTREE_TYPE::Begin(const KeyType &key) -> INDEXITERATOR_TYPE { return INDEXITERATOR_TYPE(); }
+auto BPLUSTREE_TYPE::Begin(const KeyType &key) -> INDEXITERATOR_TYPE {
+  Page *page = FindLeafPage(key, Operation::SEARCH, nullptr);
+  if (page == nullptr) {
+    return End();
+  }
+  const auto *leaf = reinterpret_cast<const LeafPage *>(page->GetData());
+  int index;
+  try {
+    index = leaf->KeyIndex(key, comparator_);
+  } catch (...) {
+    buffer_pool_manager_->UnpinPage(page->GetPageId(), false);
+    throw;
+  }
+  return INDEXITERATOR_TYPE(buffer_pool_manager_, page, index);
+}
 
 /*
  * Input parameter is void, construct an index iterator representing the end
@@ -130,7 +401,7 @@ auto BPLUSTREE_TYPE::Begin(const KeyType &key) -> INDEXITERATOR_TYPE { return IN
  * @return : index iterator
  */
 INDEX_TEMPLATE_ARGUMENTS
-auto BPLUSTREE_TYPE::End() -> INDEXITERATOR_TYPE { return INDEXITERATOR_TYPE(); }
+auto BPLUSTREE_TYPE::End() -> INDEXITERATOR_TYPE { return {}; }
 
 /**
  * @return Page id of the root of this tree
@@ -152,6 +423,9 @@ auto BPLUSTREE_TYPE::GetRootPageId() -> page_id_t { return root_page_id_; }
 INDEX_TEMPLATE_ARGUMENTS
 void BPLUSTREE_TYPE::UpdateRootPageId(int insert_record) {
   auto *header_page = static_cast<HeaderPage *>(buffer_pool_manager_->FetchPage(HEADER_PAGE_ID));
+  if (header_page == nullptr) {
+    throw Exception(ExceptionType::OUT_OF_MEMORY, "failed to fetch the B+ tree header page");
+  }
   if (insert_record != 0) {
     // create a new record<index_name + root_page_id> in header_page
     header_page->InsertRecord(index_name_, root_page_id_);

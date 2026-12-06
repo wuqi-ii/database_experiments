@@ -61,6 +61,8 @@ class BPlusTree {
   auto Begin() -> INDEXITERATOR_TYPE;
   auto Begin(const KeyType &key) -> INDEXITERATOR_TYPE;
   auto End() -> INDEXITERATOR_TYPE;
+  auto begin() -> INDEXITERATOR_TYPE { return Begin(); }
+  auto end() -> INDEXITERATOR_TYPE { return End(); }
 
   // print the B+ tree
   void Print(BufferPoolManager *bpm);
@@ -95,8 +97,9 @@ class BPlusTree {
   void SetChildParent(page_id_t child_id, page_id_t parent_id, Transaction *transaction);
 
   /* ---------- B 负责实现（A 在此统一声明） ---------- */
-  void RebalanceAfterDelete(BPlusTreePage *node, Transaction *transaction);
-  void AdjustRoot(BPlusTreePage *root, Transaction *transaction);
+  struct DeleteContext;
+  void RebalanceAfterDelete(BPlusTreePage *node, Transaction *transaction, DeleteContext &context);
+  void AdjustRoot(BPlusTreePage *root, Transaction *transaction, DeleteContext &context);
 
   /* Debug Routines for FREE!! */
   void ToGraph(BPlusTreePage *page, BufferPoolManager *bpm, std::ofstream &out) const;

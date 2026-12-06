@@ -50,7 +50,7 @@ class BPlusTreeLeafPage : public BPlusTreePage {
   void SetNextPageId(page_id_t next_page_id);
   auto KeyAt(int index) const -> KeyType;
 
-  /* 接口约定新增方法（由 B 实现，A 的查询/插入需要调用其声明） */
+  // KeyIndex returns the first entry whose key is at least the requested key.
   auto KeyIndex(const KeyType &key, const KeyComparator &comparator) const -> int;
   auto GetItem(int index) const -> const MappingType &;
   auto Lookup(const KeyType &key, ValueType *value, const KeyComparator &comparator) const -> bool;
@@ -63,7 +63,6 @@ class BPlusTreeLeafPage : public BPlusTreePage {
 
  private:
   page_id_t next_page_id_;
-  // Flexible array member for page data.
-  MappingType array_[1];
+  MappingType array_[LEAF_PAGE_SIZE];
 };
 }  // namespace bustub
