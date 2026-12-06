@@ -21,7 +21,11 @@
   原因：完成 P1 扩展哈希表，为缓冲池页面映射提供支持。
   验证：成功编译 `extendible_hash_table_test`，12 个测试全部通过；`git diff --check` 通过。尚未进行缓冲池联调。
 
-
+- 日期：2026-12-06；作者：A。
+  改动：实现 B+ 树公共页面（页面类型/大小/父子编号等 getter/setter，GetMinSize 统一为 max_size/2）、内部页全部操作（查找、插入、删除、四种搬移），以及树级查询与插入（IsEmpty、GetValue、Insert、FindLeafPage、StartNewTree、SplitLeaf、SplitInternal、InsertIntoParent、SetRootPageId、SetChildParent）。遵守唯一键、内部页第 0 个 key 无效、叶子满后分裂、内部页满先分裂再插入、根编号首次创建与后续更新的约定。
+  原因：完成 B+ 树 A 部分（单线程页面骨架、查询与插入），为 B 的叶子页实现和 C 的并发控制提供接口。
+  验证：本机为 Windows 环境，无 g++/cmake，未编译；B 负责的叶子页方法仍为空壳，工程暂无法链接运行，故未运行 `b_plus_tree_insert_test`，不作通过声明。已逐项核对本次新增方法的声明与定义配对；待与 B 的叶子页合并后再跑插入测试。
+  已知问题：删除、迭代器、并发锁分别由 B、C 实现，当前尚未交付。
 
 ### 文档
 
