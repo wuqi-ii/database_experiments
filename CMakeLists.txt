@@ -275,6 +275,7 @@ add_custom_target(submit-p1
         )
 
 set(P2_FILES
+        "src/type/bigint_type.cpp"
         "src/include/storage/page/b_plus_tree_page.h"
         "src/storage/page/b_plus_tree_page.cpp"
         "src/include/storage/page/b_plus_tree_internal_page.h"

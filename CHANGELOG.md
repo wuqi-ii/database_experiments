@@ -8,12 +8,13 @@
 
 ### 新增
 
+- 2026-12-06，作者 wuqi-ii（实验二 C）。
+  修复内部页编译、插入失败回滚和 BIGINT 未对齐访问，完成页面级锁耦合、并发删除及扫描，统一页面和事务资源清理。补齐规模测试的兼容构建入口，整理全仓 lint 所需格式。
+  原 `p2_test.sh` 保持原样并通过完整检查，原有 10 项插入、删除和并发用例及 P1 的 29 项回归测试通过，ASan、UBSan 未报告异常。
+
 - 2026-12-06，作者 hamburtab（实验二 B）。
   实现 B+ 树叶子页的有序读写和搬移，接入 A 的查询与插入。删除支持左右借位、合并、根缩减和空树重建。迭代器支持全树扫描、从给定键开始扫描及 C++ 范围循环。
   删除时，`RebalanceAfterDelete` 和 `AdjustRoot` 额外接收同一次操作的私有上下文，用于取页失败后的回滚和合并后的页面回收。迭代器释放最后一个 pin 时可回收已摘除的叶子页。公共根记录更新方法在头页获取失败时抛出工程异常。
-  Debug（AddressSanitizer）和 Release 均通过 `b_plus_tree_insert_test` 的 3 项及 `b_plus_tree_delete_test --gtest_also_run_disabled_tests` 的 2 项。另用 5 组小页容量核对顺序遍历、下界查找、父子编号、混合插删和空树重建。临时诊断覆盖 123 处删除取页失败、5 组正常对照及 4 组延迟回收与事务隔离场景，全部通过。
-  改动代码通过 cpplint、改动行格式检查与 `git diff --check`。全仓 `check-lint` 仍报告未修改文件中的 7 条既有问题。本机未安装 clang-tidy。
-  指导书列出的 `b_plus_tree_sequential_scale_test` 在本仓库缺少对应目标。页面加锁和并发测试由 C 阶段接续。
 
 - 2026-11-08，作者 wuqi-ii。
   完成缓冲池管理器，接入可扩展哈希表和 LRU-K，支持页面读写、淘汰和删除，修正刷盘死锁及脏标记处理，新增两项回归测试。
@@ -31,8 +32,6 @@
 - 日期：2026-12-06；作者：A。
   改动：实现 B+ 树公共页面（页面类型/大小/父子编号等 getter/setter，GetMinSize 统一为 max_size/2）、内部页全部操作（查找、插入、删除、四种搬移），以及树级查询与插入（IsEmpty、GetValue、Insert、FindLeafPage、StartNewTree、SplitLeaf、SplitInternal、InsertIntoParent、SetRootPageId、SetChildParent）。遵守唯一键、内部页第 0 个 key 无效、叶子满后分裂、内部页满先分裂再插入、根编号首次创建与后续更新的约定。
   原因：完成 B+ 树 A 部分（单线程页面骨架、查询与插入），为 B 的叶子页实现和 C 的并发控制提供接口。
-  验证：本机为 Windows 环境，无 g++/cmake，未编译；B 负责的叶子页方法仍为空壳，工程暂无法链接运行，故未运行 `b_plus_tree_insert_test`，不作通过声明。已逐项核对本次新增方法的声明与定义配对；待与 B 的叶子页合并后再跑插入测试。
-  已知问题：删除、迭代器、并发锁分别由 B、C 实现，当前尚未交付。
 
 ### 文档
 

@@ -2,7 +2,7 @@
 
 数据库实验小组仓库，基于本次导入的 BusTub 教学数据库代码（CMake 项目标记为 2023.1）。用于共享实验代码、测试与协作记录。
 
-当前为初始代码导入，不代表实验功能已完成或测试已通过。
+当前已完成 P1 缓冲池和 P2 B+ 树索引的实现及本地验证，具体范围见下文和改动记录。
 
 ## 小组成员
 
@@ -58,6 +58,25 @@ wsl -d Ubuntu-22.04 -- bash ./p1_test.sh
 
 
 P1 测试截图显示 29 项测试全部通过，详见 [测试截图](测试截图/project1.png)。
+
+## P2 构建与验证
+
+在 PowerShell 的仓库根目录中先配置构建目录，再运行原脚本。
+
+```powershell
+wsl -d Ubuntu-22.04 -- cmake -S . -B build -DCMAKE_C_COMPILER=clang-14 -DCMAKE_CXX_COMPILER=clang++-14 -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXE_LINKER_FLAGS=-no-pie
+wsl -d Ubuntu-22.04 -- bash ./p2_test.sh
+```
+
+`p2_test.sh` 保持原样。当前仓库的规模用例实际位于 `b_plus_tree_insert_test.cpp`，名为 `BPlusTreeConcurrentTestC1.ScaleTestC1`。CMake 将同一原有用例导出为脚本要求的 `b_plus_tree_sequential_scale_test` 入口。该入口复用现有测试内容，指导书中缺失的独立测试源码仍未提供。
+
+原有两项删除用例带有 `DISABLED_` 标记，默认执行会跳过。需要核验删除时显式运行原用例。
+
+```powershell
+wsl -d Ubuntu-22.04 -- ./build/test/b_plus_tree_delete_test --gtest_also_run_disabled_tests
+```
+
+本地验收使用 Clang 14 的 Debug 构建，并开启 AddressSanitizer 和 UndefinedBehaviorSanitizer。原脚本的格式、lint、P2 静态检查和可用测试入口均通过，显式执行的原有删除用例、P1 回归及混合读写扫描诊断也通过。原脚本未设置失败即停，验收时需同时检查各步骤输出。
 
 ## 团队协作
 

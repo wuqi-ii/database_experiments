@@ -10,6 +10,8 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include <atomic>
+#include <mutex>  // NOLINT
 #include <queue>
 #include <string>
 #include <vector>
@@ -61,8 +63,8 @@ class BPlusTree {
   auto Begin() -> INDEXITERATOR_TYPE;
   auto Begin(const KeyType &key) -> INDEXITERATOR_TYPE;
   auto End() -> INDEXITERATOR_TYPE;
-  auto begin() -> INDEXITERATOR_TYPE { return Begin(); }
-  auto end() -> INDEXITERATOR_TYPE { return End(); }
+  auto begin() -> INDEXITERATOR_TYPE { return Begin(); }  // NOLINT
+  auto end() -> INDEXITERATOR_TYPE { return End(); }      // NOLINT
 
   // print the B+ tree
   void Print(BufferPoolManager *bpm);
@@ -77,29 +79,20 @@ class BPlusTree {
   void RemoveFromFile(const std::string &file_name, Transaction *transaction = nullptr);
 
  private:
-  // 分工文档约定的操作类型，FindLeafPage 据此决定锁策略（单线程阶段忽略）
   enum class Operation { SEARCH, INSERT, REMOVE };
+  struct OperationContext;
 
-  void UpdateRootPageId(int insert_record = 0);
-
-  /* ---------- A 负责实现 ---------- */
-  // 返回已固定的叶子 Page *，调用者负责 Unpin；leftmost 用于寻找最左叶子
-  auto FindLeafPage(const KeyType &key, Operation operation, Transaction *transaction, bool leftmost = false)
-      -> Page *;
-  void StartNewTree(const KeyType &key, const ValueType &value);
-  auto SplitLeaf(LeafPage *leaf) -> Page *;
-  auto SplitInternal(InternalPage *internal, KeyType *separator) -> Page *;
-  void InsertIntoParent(BPlusTreePage *left, const KeyType &separator, BPlusTreePage *right,
-                        Transaction *transaction);
-  // 统一根编号入口：内存值 + 头部页记录
-  void SetRootPageId(page_id_t new_root_id);
-  // 更新子页的父编号，单线程下自行 Fetch / Unpin
-  void SetChildParent(page_id_t child_id, page_id_t parent_id, Transaction *transaction);
-
-  /* ---------- B 负责实现（A 在此统一声明） ---------- */
-  struct DeleteContext;
-  void RebalanceAfterDelete(BPlusTreePage *node, Transaction *transaction, DeleteContext &context);
-  void AdjustRoot(BPlusTreePage *root, Transaction *transaction, DeleteContext &context);
+  auto FindLeafPage(const KeyType &key, OperationContext &context, bool leftmost = false) -> Page *;
+  auto IsSafe(BPlusTreePage *page, Operation operation) const -> bool;
+  void StartNewTree(const KeyType &key, const ValueType &value, OperationContext &context);
+  auto SplitLeaf(LeafPage *leaf, OperationContext &context) -> Page *;
+  auto SplitInternal(InternalPage *internal, KeyType *separator, OperationContext &context) -> Page *;
+  void InsertIntoParent(BPlusTreePage *left, const KeyType &separator, BPlusTreePage *right, OperationContext &context);
+  void SetRootPageId(page_id_t new_root_id, OperationContext &context);
+  void SetChildParent(page_id_t child_id, page_id_t parent_id, OperationContext &context);
+  void RebalanceAfterDelete(Page *page, OperationContext &context);
+  void AdjustRoot(Page *page, OperationContext &context);
+  auto SeekIterator(const KeyType &key, bool strict, bool leftmost = false) -> INDEXITERATOR_TYPE;
 
   /* Debug Routines for FREE!! */
   void ToGraph(BPlusTreePage *page, BufferPoolManager *bpm, std::ofstream &out) const;
@@ -108,13 +101,13 @@ class BPlusTree {
 
   // member variable
   std::string index_name_;
-  page_id_t root_page_id_;
+  std::atomic<page_id_t> root_page_id_;
   BufferPoolManager *buffer_pool_manager_;
   KeyComparator comparator_;
   int leaf_max_size_;
   int internal_max_size_;
-  // 头部页是否已经为本索引创建过 <name, root_id> 记录
-  bool root_record_created_{false};
+  // Protects root handoff only; safe descendants release it during traversal.
+  std::mutex root_latch_;
 };
 
 }  // namespace bustub

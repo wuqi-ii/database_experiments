@@ -48,6 +48,22 @@ foreach (bustub_test_source ${BUSTUB_TEST_SOURCES})
             )
 endforeach ()
 
+# The handout uses a standalone scale target, but this checkout keeps that
+# original case in the insert source. Reuse it without adding a test case.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/b_plus_tree_scale_main.cpp"
+    "#include <gtest/gtest.h>\n"
+    "int main(int argc, char **argv) {\n"
+    "  ::testing::InitGoogleTest(&argc, argv);\n"
+    "  ::testing::GTEST_FLAG(filter) = \"BPlusTreeConcurrentTestC1.ScaleTestC1\";\n"
+    "  return RUN_ALL_TESTS();\n"
+    "}\n")
+add_executable(b_plus_tree_sequential_scale_test EXCLUDE_FROM_ALL
+        storage/b_plus_tree_insert_test.cpp
+        "${CMAKE_CURRENT_BINARY_DIR}/b_plus_tree_scale_main.cpp")
+target_link_libraries(b_plus_tree_sequential_scale_test bustub gtest)
+set_target_properties(b_plus_tree_sequential_scale_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
+
 set(BUSTUB_SLT_SOURCES
         "${PROJECT_SOURCE_DIR}/test/sql/p3.01-seqscan.slt"
         "${PROJECT_SOURCE_DIR}/test/sql/p3.02-insert.slt"

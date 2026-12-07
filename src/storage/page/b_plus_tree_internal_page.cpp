@@ -141,8 +141,8 @@ void B_PLUS_TREE_INTERNAL_PAGE_TYPE::MoveAllTo(BPlusTreeInternalPage *recipient,
 }
 
 INDEX_TEMPLATE_ARGUMENTS
-auto B_PLUS_TREE_INTERNAL_PAGE_TYPE::MoveFirstToEndOf(BPlusTreeInternalPage *recipient,
-                                                      const KeyType &parent_key) -> KeyType {
+auto B_PLUS_TREE_INTERNAL_PAGE_TYPE::MoveFirstToEndOf(BPlusTreeInternalPage *recipient, const KeyType &parent_key)
+    -> KeyType {
   // 当前是右页，借出最左子指针给左页末尾；旧父分隔键连接被借出的子指针。
   KeyType new_parent_key = array_[1].first;
   ValueType moved_child = array_[0].second;
@@ -158,8 +158,8 @@ auto B_PLUS_TREE_INTERNAL_PAGE_TYPE::MoveFirstToEndOf(BPlusTreeInternalPage *rec
 }
 
 INDEX_TEMPLATE_ARGUMENTS
-auto B_PLUS_TREE_INTERNAL_PAGE_TYPE::MoveLastToFrontOf(BPlusTreeInternalPage *recipient,
-                                                       const KeyType &parent_key) -> KeyType {
+auto B_PLUS_TREE_INTERNAL_PAGE_TYPE::MoveLastToFrontOf(BPlusTreeInternalPage *recipient, const KeyType &parent_key)
+    -> KeyType {
   // 当前是左页，借出最右子指针到右页开头；被借出子指针的原键成为新父分隔键。
   KeyType new_parent_key = array_[GetSize() - 1].first;
   ValueType moved_child = array_[GetSize() - 1].second;

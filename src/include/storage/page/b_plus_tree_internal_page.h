@@ -64,7 +64,7 @@ class BPlusTreeInternalPage : public BPlusTreePage {
   auto MoveLastToFrontOf(BPlusTreeInternalPage *recipient, const KeyType &parent_key) -> KeyType;
 
  private:
-  // Flexible array member for page data.
-  MappingType array_[1];
+  // Entries occupy the remaining bytes of the buffer-pool page.
+  MappingType array_[INTERNAL_PAGE_SIZE];
 };
 }  // namespace bustub

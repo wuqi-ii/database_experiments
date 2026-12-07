@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 
 #include "storage/page/b_plus_tree_leaf_page.h"
@@ -28,6 +29,10 @@ class IndexIterator {
   IndexIterator() = default;
   // Takes ownership of the caller's pin on leaf_page.
   IndexIterator(BufferPoolManager *buffer_pool_manager, Page *leaf_page, int index);
+
+  // The tree supplies a cached item and a lock-coupled seek for the next key.
+  IndexIterator(BufferPoolManager *buffer_pool_manager, Page *leaf_page, int index, MappingType item,
+                std::function<IndexIterator(const KeyType &)> next);
 
   auto IsEnd() -> bool;
 
@@ -50,6 +55,8 @@ class IndexIterator {
   // Copies share one buffer-pool pin but advance their own index.
   std::shared_ptr<Page> page_;
   int index_{0};
+  MappingType item_{};
+  std::function<IndexIterator(const KeyType &)> next_;
 };
 
 }  // namespace bustub
